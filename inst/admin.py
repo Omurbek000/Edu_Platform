@@ -70,7 +70,7 @@ class QuestionInline(TranslationMediaMixin, TranslationTabularInline):
 class AnswersInline(TranslationMediaMixin, TranslationTabularInline):
     model = Answers
     extra = 1
-    fields = ("answers", "true_answers")
+    fields = ("answer_text", "true_answers")
 
 
 class CartItemInline(admin.TabularInline):

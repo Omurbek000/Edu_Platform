@@ -32,6 +32,7 @@ class Teacher(models.Model):
         max_length=10, choices=CHOICES_ROLE, default="Teacher"
     )
     bio = models.TextField()
+    is_verified = models.BooleanField(default=False)
 
     def __str__(self):
         return f"{self.teacher.full_name} ({self.teacher_role})"

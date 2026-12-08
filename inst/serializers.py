@@ -1,11 +1,50 @@
+from django.contrib.auth import authenticate
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from .models import (
     UserProfile, Teacher, Student, Links, Category, Course,
     Lesson, Assignment, Exam, Question, Answers,
     Certificate, CourseReview, Cart, CartItem
 )
-from django.contrib.auth import authenticate
-from rest_framework_simplejwt.tokens import RefreshToken
+
+
+def _auth_payload(user):
+    refresh = RefreshToken.for_user(user)
+    return {
+        'user': {
+            'id': user.id,
+            'username': user.username,
+            'email': user.email,
+            'full_name': user.full_name,
+            'role': user.role,
+        },
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
+    }
+
+
+def _validate_passwords(data):
+    if data['password'] != data['password2']:
+        raise serializers.ValidationError({'password': 'Пароли не совпадают'})
+    try:
+        validate_password(data['password'])
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError({'password': exc.messages})
+    return data
+
+
+def _ensure_course_owner(serializer, course):
+    request = serializer.context.get('request')
+    teacher = Teacher.objects.filter(teacher=request.user).first() if request else None
+    if teacher is None or course.created_by_id != teacher.id:
+        raise serializers.ValidationError(
+            {'course': 'Можно управлять контентом только своих курсов.'}
+        )
+    return course
 
 
 # ==================== AUTH SERIALIZERS ====================
@@ -16,31 +55,17 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = UserProfile
-        fields = ['username', 'email', 'password', 'password2', 'full_name', 'role']
+        fields = ['username', 'email', 'password', 'password2', 'full_name']
 
     def validate(self, data):
-        if data['password'] != data['password2']:
-            raise serializers.ValidationError({'password': 'Пароли не совпадают'})
-        return data
+        return _validate_passwords(data)
 
     def create(self, validated_data):
         validated_data.pop('password2')
-        user = UserProfile.objects.create_user(**validated_data)
-        return user
+        return UserProfile.objects.create_user(role='Client', **validated_data)
 
     def to_representation(self, instance):
-        refresh = RefreshToken.for_user(instance)
-        return {
-            'user': {
-                'id': instance.id,
-                'username': instance.username,
-                'email': instance.email,
-                'full_name': instance.full_name,
-                'role': instance.role,
-            },
-            'access': str(refresh.access_token),
-            'refresh': str(refresh)
-        }
+        return _auth_payload(instance)
 
 
 class TeacherRegisterSerializer(serializers.ModelSerializer):
@@ -54,9 +79,7 @@ class TeacherRegisterSerializer(serializers.ModelSerializer):
         fields = ['username', 'email', 'password', 'password2', 'full_name', 'bio', 'experience']
 
     def validate(self, data):
-        if data['password'] != data['password2']:
-            raise serializers.ValidationError({'password': 'Пароли не совпадают'})
-        return data
+        return _validate_passwords(data)
 
     def create(self, validated_data):
         validated_data.pop('password2')
@@ -75,18 +98,7 @@ class TeacherRegisterSerializer(serializers.ModelSerializer):
         return user
 
     def to_representation(self, instance):
-        refresh = RefreshToken.for_user(instance)
-        return {
-            'user': {
-                'id': instance.id,
-                'username': instance.username,
-                'email': instance.email,
-                'full_name': instance.full_name,
-                'role': instance.role,
-            },
-            'access': str(refresh.access_token),
-            'refresh': str(refresh)
-        }
+        return _auth_payload(instance)
 
 
 class StudentRegisterSerializer(serializers.ModelSerializer):
@@ -98,9 +110,7 @@ class StudentRegisterSerializer(serializers.ModelSerializer):
         fields = ['username', 'email', 'password', 'password2', 'full_name']
 
     def validate(self, data):
-        if data['password'] != data['password2']:
-            raise serializers.ValidationError({'password': 'Пароли не совпадают'})
-        return data
+        return _validate_passwords(data)
 
     def create(self, validated_data):
         validated_data.pop('password2')
@@ -115,18 +125,7 @@ class StudentRegisterSerializer(serializers.ModelSerializer):
         return user
 
     def to_representation(self, instance):
-        refresh = RefreshToken.for_user(instance)
-        return {
-            'user': {
-                'id': instance.id,
-                'username': instance.username,
-                'email': instance.email,
-                'full_name': instance.full_name,
-                'role': instance.role,
-            },
-            'access': str(refresh.access_token),
-            'refresh': str(refresh)
-        }
+        return _auth_payload(instance)
 
 
 class LoginSerializer(serializers.Serializer):
@@ -140,18 +139,7 @@ class LoginSerializer(serializers.Serializer):
         raise serializers.ValidationError('Неверные учетные данные')
 
     def to_representation(self, instance):
-        refresh = RefreshToken.for_user(instance)
-        return {
-            'user': {
-                'id': instance.id,
-                'username': instance.username,
-                'email': instance.email,
-                'full_name': instance.full_name,
-                'role': instance.role,
-            },
-            'access': str(refresh.access_token),
-            'refresh': str(refresh)
-        }
+        return _auth_payload(instance)
 
 
 class LogoutSerializer(serializers.Serializer):
@@ -190,7 +178,7 @@ class TeacherListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Teacher
-        fields = ["id", "teacher", "experience", "teacher_role"]
+        fields = ["id", "teacher", "experience", "teacher_role", "is_verified"]
 
 
 class TeacherDetailSerializer(serializers.ModelSerializer):
@@ -198,7 +186,7 @@ class TeacherDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Teacher
-        fields = ["id", "teacher", "experience", "teacher_role", "bio"]
+        fields = ["id", "teacher", "experience", "teacher_role", "bio", "is_verified"]
 
 
 # ==================== STUDENT ====================
@@ -271,6 +259,17 @@ class CourseDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "course_name", "description", "level", "price", "category", "created_by", "created_at", "updated_at"]
 
 
+class CourseWriteSerializer(serializers.ModelSerializer):
+    category = serializers.PrimaryKeyRelatedField(queryset=Category.objects.all())
+
+    class Meta:
+        model = Course
+        fields = ["course_name", "description", "level", "price", "category"]
+
+    def to_representation(self, instance):
+        return CourseDetailSerializer(instance, context=self.context).data
+
+
 # ==================== LESSON ====================
 
 class LessonListSerializer(serializers.ModelSerializer):
@@ -287,6 +286,20 @@ class LessonDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Lesson
         fields = ["id", "name_lesson", "course", "video_url", "content"]
+
+
+class LessonWriteSerializer(serializers.ModelSerializer):
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all())
+
+    class Meta:
+        model = Lesson
+        fields = ["name_lesson", "video_url", "content", "course"]
+
+    def validate_course(self, course):
+        return _ensure_course_owner(self, course)
+
+    def to_representation(self, instance):
+        return LessonDetailSerializer(instance, context=self.context).data
 
 
 # ==================== ASSIGNMENT ====================
@@ -308,6 +321,23 @@ class AssignmentDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "name_assignment", "description", "due_date", "course", "students"]
 
 
+class AssignmentWriteSerializer(serializers.ModelSerializer):
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all())
+    students = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Student.objects.all(), required=False
+    )
+
+    class Meta:
+        model = Assignment
+        fields = ["name_assignment", "description", "due_date", "course", "students"]
+
+    def validate_course(self, course):
+        return _ensure_course_owner(self, course)
+
+    def to_representation(self, instance):
+        return AssignmentDetailSerializer(instance, context=self.context).data
+
+
 # ==================== EXAM ====================
 
 class ExamListSerializer(serializers.ModelSerializer):
@@ -324,6 +354,20 @@ class ExamDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = Exam
         fields = ["id", "name_exam", "course", "passing_score", "duration"]
+
+
+class ExamWriteSerializer(serializers.ModelSerializer):
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all())
+
+    class Meta:
+        model = Exam
+        fields = ["name_exam", "passing_score", "duration", "course"]
+
+    def validate_course(self, course):
+        return _ensure_course_owner(self, course)
+
+    def to_representation(self, instance):
+        return ExamDetailSerializer(instance, context=self.context).data
 
 
 # ==================== QUESTION ====================
@@ -344,6 +388,21 @@ class QuestionDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "name_question", "exam", "text"]
 
 
+class QuestionWriteSerializer(serializers.ModelSerializer):
+    exam = serializers.PrimaryKeyRelatedField(queryset=Exam.objects.all())
+
+    class Meta:
+        model = Question
+        fields = ["name_question", "text", "exam"]
+
+    def validate_exam(self, exam):
+        _ensure_course_owner(self, exam.course)
+        return exam
+
+    def to_representation(self, instance):
+        return QuestionDetailSerializer(instance, context=self.context).data
+
+
 # ==================== ANSWERS ====================
 
 class AnswersListSerializer(serializers.ModelSerializer):
@@ -359,7 +418,22 @@ class AnswersDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Answers
-        fields = ["id", "questions", "answer_text", "true_answers"]
+        fields = ["id", "questions", "answer_text"]
+
+
+class AnswersWriteSerializer(serializers.ModelSerializer):
+    questions = serializers.PrimaryKeyRelatedField(queryset=Question.objects.all())
+
+    class Meta:
+        model = Answers
+        fields = ["answer_text", "true_answers", "questions"]
+
+    def validate_questions(self, question):
+        _ensure_course_owner(self, question.exam.course)
+        return question
+
+    def to_representation(self, instance):
+        return AnswersDetailSerializer(instance, context=self.context).data
 
 
 # ==================== CERTIFICATE ====================
@@ -402,6 +476,36 @@ class CourseReviewDetailSerializer(serializers.ModelSerializer):
         fields = ["id", "user", "course", "rating", "comment"]
 
 
+class CourseReviewWriteSerializer(serializers.ModelSerializer):
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all())
+
+    class Meta:
+        model = CourseReview
+        fields = ["course", "rating", "comment"]
+
+    def validate(self, data):
+        request = self.context['request']
+        student = Student.objects.filter(student=request.user).first()
+        if student is None:
+            raise serializers.ValidationError('Профиль студента не найден.')
+        if self.instance is None and CourseReview.objects.filter(
+            user=student, course=data['course']
+        ).exists():
+            raise serializers.ValidationError(
+                {'course': 'Вы уже оставили отзыв об этом курсе.'}
+            )
+        return data
+
+    def create(self, validated_data):
+        student = Student.objects.filter(
+            student=self.context['request'].user
+        ).first()
+        return CourseReview.objects.create(user=student, **validated_data)
+
+    def to_representation(self, instance):
+        return CourseReviewDetailSerializer(instance, context=self.context).data
+
+
 # ==================== CART ====================
 
 class CartListSerializer(serializers.ModelSerializer):
@@ -412,16 +516,6 @@ class CartListSerializer(serializers.ModelSerializer):
         fields = ["id", "user", "created_date"]
 
 
-class CartDetailSerializer(serializers.ModelSerializer):
-    user = UserProfileDetailSerializer(read_only=True)
-
-    class Meta:
-        model = Cart
-        fields = ["id", "user", "created_date"]
-
-
-# ==================== CART ITEM ====================
-
 class CartItemListSerializer(serializers.ModelSerializer):
     cart = CartListSerializer(read_only=True)
     course = CourseListSerializer(read_only=True)
@@ -431,6 +525,36 @@ class CartItemListSerializer(serializers.ModelSerializer):
         fields = ["id", "cart", "course"]
 
 
+class CartDetailSerializer(serializers.ModelSerializer):
+    user = UserProfileDetailSerializer(read_only=True)
+    items = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Cart
+        fields = ["id", "user", "created_date", "items"]
+
+    @extend_schema_field(CartItemListSerializer(many=True))
+    def get_items(self, obj):
+        return CartItemListSerializer(
+            obj.cartitem_set.all(), many=True, context=self.context
+        ).data
+
+
+class CartWriteSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Cart
+        fields = []
+
+    def create(self, validated_data):
+        cart, _ = Cart.objects.get_or_create(user=self.context['request'].user)
+        return cart
+
+    def to_representation(self, instance):
+        return CartDetailSerializer(instance, context=self.context).data
+
+
+# ==================== CART ITEM ====================
+
 class CartItemDetailSerializer(serializers.ModelSerializer):
     cart = CartDetailSerializer(read_only=True)
     course = CourseDetailSerializer(read_only=True)
@@ -438,3 +562,21 @@ class CartItemDetailSerializer(serializers.ModelSerializer):
     class Meta:
         model = CartItem
         fields = ["id", "cart", "course"]
+
+
+class CartItemWriteSerializer(serializers.ModelSerializer):
+    course = serializers.PrimaryKeyRelatedField(queryset=Course.objects.all())
+
+    class Meta:
+        model = CartItem
+        fields = ["course"]
+
+    def create(self, validated_data):
+        cart, _ = Cart.objects.get_or_create(user=self.context['request'].user)
+        course = validated_data['course']
+        if CartItem.objects.filter(cart=cart, course=course).exists():
+            raise serializers.ValidationError({'course': 'Курс уже в корзине.'})
+        return CartItem.objects.create(cart=cart, course=course)
+
+    def to_representation(self, instance):
+        return CartItemDetailSerializer(instance, context=self.context).data

@@ -1,5 +1,5 @@
 """
-ASGI config for chat project.
+ASGI config for edu project.
 
 It exposes the ASGI callable as a module-level variable named ``application``.
 
@@ -11,6 +11,6 @@ import os
 
 from django.core.asgi import get_asgi_application
 
-os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'chat.settings')
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'edu.settings')
 
 application = get_asgi_application()
